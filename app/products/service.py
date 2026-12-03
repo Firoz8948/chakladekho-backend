@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 from app.common import serialize_product, utcnow
 from app.database import AsyncSessionLocal
 from app.models import Category, Product, ProductImage, ProductVariant, ProductVariantOption
+from app.products.references import clear_product_references
 
 
 def slugify(text: str) -> str:
@@ -190,6 +191,7 @@ async def delete_product(product_id: int | str) -> dict:
         product = result.scalar_one_or_none()
         if not product:
             raise HTTPException(status_code=404, detail="Product not found")
+        await clear_product_references(db, product.id)
         await db.delete(product)
         await db.commit()
         return {"message": "Product deleted"}

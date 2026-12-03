@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 import bcrypt
 from fastapi import HTTPException
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -27,6 +27,7 @@ from app.models import (
     ProductVariantOption,
     User,
 )
+from app.products.references import clear_product_references
 
 logger = logging.getLogger("admin")
 
@@ -135,7 +136,7 @@ async def dashboard_stats(db: AsyncSession) -> dict:
         .order_by(Order.created_at.desc())
         .limit(5)
     )
-    recent_orders = [serialize_order(o) for o in recent_result.scalars().all()]
+    recent_orders = [serialize_order(o, for_admin=True) for o in recent_result.scalars().all()]
 
     revenue_trend = []
     for i in range(6, -1, -1):
@@ -377,6 +378,7 @@ async def delete_product(db: AsyncSession, product_id: int) -> bool:
     product = result.scalar_one_or_none()
     if not product:
         return False
+    await clear_product_references(db, product_id)
     await db.delete(product)
     await db.commit()
     return True
@@ -414,31 +416,126 @@ async def remove_product_image(
     return await get_product_by_id(db, product_id)
 
 
+def _order_search_clause(search: str | None):
+    term = (search or "").strip()
+    if not term:
+        return None
+    pattern = f"%{term}%"
+    clauses = [
+        Order.order_id.ilike(pattern),
+        Order.customer_name.ilike(pattern),
+        Order.customer_phone.ilike(pattern),
+    ]
+    digits = re.sub(r"\D", "", term)
+    if digits:
+        clauses.append(Order.customer_phone.ilike(f"%{digits}%"))
+        if len(digits) >= 10:
+            clauses.append(Order.customer_phone.ilike(f"%{digits[-10:]}%"))
+    return or_(*clauses)
+
+
 async def get_all_orders(
-    db: AsyncSession, page: int = 1, limit: int = 20, status: str | None = None
+    db: AsyncSession,
+    page: int = 1,
+    limit: int = 20,
+    status: str | None = None,
+    search: str | None = None,
 ) -> dict:
     query = select(Order).options(selectinload(Order.items))
     count_query = select(func.count(Order.id))
     if status:
         query = query.where(Order.order_status == status)
         count_query = count_query.where(Order.order_status == status)
+    search_clause = _order_search_clause(search)
+    if search_clause is not None:
+        query = query.where(search_clause)
+        count_query = count_query.where(search_clause)
     total = (await db.execute(count_query)).scalar() or 0
     query = query.order_by(Order.created_at.desc()).offset((page - 1) * limit).limit(limit)
     result = await db.execute(query)
-    orders = [serialize_order(o) for o in result.scalars().all()]
+    orders = [serialize_order(o, for_admin=True) for o in result.scalars().all()]
     return {"orders": orders, "total": total, "page": page, "limit": limit}
 
 
+def _product_has_variant_options(product: Product) -> bool:
+    for variant in product.variants or []:
+        if variant.options:
+            return True
+    return False
+
+
+def _resolve_custom_line_item(product: Product, quantity: int, variant_info: dict | None) -> dict:
+    images = sorted(product.images or [], key=lambda img: getattr(img, "position", 0) or 0)
+    image_url = images[0].url if images else None
+
+    has_variants = _product_has_variant_options(product)
+    if has_variants and not variant_info:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Select a variant for {product.name}",
+        )
+
+    price = float(product.price)
+    weight_grams = float(product.weight) if product.weight is not None else None
+    resolved_variant = variant_info
+
+    if variant_info:
+        option_name = (variant_info.get("option_name") or "").strip()
+        variant_name = (variant_info.get("variant_name") or "").strip()
+        option_id = variant_info.get("option_id")
+        matched = None
+        matched_variant_name = variant_name
+        for variant in product.variants or []:
+            if variant_name and variant.name != variant_name:
+                continue
+            for opt in variant.options or []:
+                if option_id is not None and str(opt.id) == str(option_id):
+                    matched = opt
+                    matched_variant_name = variant.name
+                    break
+                if option_name and opt.name == option_name:
+                    matched = opt
+                    matched_variant_name = variant.name
+                    break
+            if matched:
+                break
+        if not matched:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Variant not found for {product.name}",
+            )
+        price = float(matched.price)
+        if matched.weight is not None:
+            weight_grams = float(matched.weight)
+        resolved_variant = {
+            **variant_info,
+            "variant_name": matched_variant_name,
+            "option_name": matched.name,
+            "option_id": str(matched.id),
+            "weight_grams": weight_grams,
+        }
+
+    return {
+        "product_id": str(product.id),
+        "name": product.name,
+        "price": price,
+        "quantity": quantity,
+        "image": image_url,
+        "weight": product.weight,
+        "weight_grams": weight_grams,
+        "variant_info": resolved_variant,
+    }
+
+
 async def create_custom_order(db: AsyncSession, data: dict) -> dict:
-    """Admin-created order: product + address + manual shipping + COD/paid."""
+    """Admin-created order: products + address + manual shipping + COD/paid."""
     payment_type = (data.get("payment_type") or "").strip().lower()
     if payment_type not in {"cod", "paid"}:
         raise HTTPException(status_code=400, detail="payment_type must be cod or paid")
 
-    product_id = int(data["product_id"])
-    quantity = int(data.get("quantity") or 1)
-    if quantity < 1:
-        raise HTTPException(status_code=400, detail="quantity must be at least 1")
+    line_inputs = data.get("items") or []
+    if not line_inputs:
+        raise HTTPException(status_code=400, detail="Add at least one product")
 
     try:
         shipping_charge = float(data["shipping_charge"])
@@ -447,37 +544,40 @@ async def create_custom_order(db: AsyncSession, data: dict) -> dict:
     if shipping_charge < 0:
         raise HTTPException(status_code=400, detail="shipping_charge cannot be negative")
 
-    result = await db.execute(
-        select(Product)
-        .options(selectinload(Product.images))
-        .where(Product.id == product_id)
-    )
-    product = result.scalar_one_or_none()
-    if not product:
-        raise HTTPException(status_code=404, detail="Product not found")
-    if not product.is_active:
-        raise HTTPException(status_code=400, detail="Product is not active")
-
-    images = sorted(product.images or [], key=lambda img: getattr(img, "position", 0) or 0)
-    image_url = images[0].url if images else None
-
     customer = data.get("customer") or {}
     address = data.get("address") or {}
     phone = str(customer.get("phone") or "").strip()
     if len(re.sub(r"\D", "", phone)) < 10:
         raise HTTPException(status_code=400, detail="Enter a valid customer phone")
 
-    items = [
-        {
-            "product_id": str(product.id),
-            "name": product.name,
-            "price": float(product.price),
-            "quantity": quantity,
-            "image": image_url,
-            "weight": product.weight,
-            "weight_grams": float(product.weight) if product.weight is not None else None,
-        }
-    ]
+    items: list[dict] = []
+    for line in line_inputs:
+        product_id = int(line["product_id"])
+        quantity = int(line.get("quantity") or 1)
+        if quantity < 1:
+            raise HTTPException(status_code=400, detail="quantity must be at least 1")
+
+        result = await db.execute(
+            select(Product)
+            .options(
+                selectinload(Product.images),
+                selectinload(Product.variants).selectinload(ProductVariant.options),
+            )
+            .where(Product.id == product_id)
+        )
+        product = result.scalar_one_or_none()
+        if not product:
+            raise HTTPException(status_code=404, detail="Product not found")
+        if not product.is_active:
+            raise HTTPException(status_code=400, detail=f"Product is not active: {product.name}")
+
+        items.append(
+            _resolve_custom_line_item(
+                product,
+                quantity,
+                line.get("variant_info"),
+            )
+        )
 
     if payment_type == "cod":
         payment_method = "cod"
@@ -508,7 +608,7 @@ async def create_custom_order(db: AsyncSession, data: dict) -> dict:
         user_id=None,
         payment_method=payment_method,
         payment_status=payment_status,
-        order_status="processing",
+        order_status="pending",
         shipping_charge_override=shipping_charge,
         is_custom=True,
     )
@@ -519,6 +619,14 @@ async def update_order_status(
 ) -> dict | None:
     if not status:
         raise HTTPException(status_code=400, detail="Status is required")
+    from app.orders.statuses import ADMIN_ORDER_STATUSES
+
+    status = (status or "").strip().lower()
+    if status not in ADMIN_ORDER_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid status. Allowed: {', '.join(ADMIN_ORDER_STATUSES)}",
+        )
     result = await db.execute(
         select(Order)
         .options(selectinload(Order.items))
@@ -532,7 +640,8 @@ async def update_order_status(
     order.updated_at = utcnow()
     await db.commit()
     await db.refresh(order, ["items"])
-    payload = serialize_order(order)
+
+    payload = serialize_order(order, for_admin=True)
 
     if status == "delivered" and previous_status != "delivered":
         try:
@@ -564,12 +673,29 @@ async def get_all_payments(
 
 
 async def list_users(
-    db: AsyncSession, page: int = 1, limit: int = 20
+    db: AsyncSession,
+    page: int = 1,
+    limit: int = 20,
+    order_filter: str = "all",
 ) -> dict:
-    total = (await db.execute(select(func.count(User.id)))).scalar() or 0
+    order_filter = (order_filter or "all").strip().lower()
+    if order_filter not in {"all", "ordered", "not_ordered"}:
+        order_filter = "all"
+
+    has_order = exists().where(Order.user_id == User.id)
+    user_query = select(User)
+    count_query = select(func.count(User.id))
+
+    if order_filter == "ordered":
+        user_query = user_query.where(has_order)
+        count_query = count_query.where(has_order)
+    elif order_filter == "not_ordered":
+        user_query = user_query.where(~has_order)
+        count_query = count_query.where(~has_order)
+
+    total = (await db.execute(count_query)).scalar() or 0
     result = await db.execute(
-        select(User)
-        .order_by(User.created_at.desc())
+        user_query.order_by(User.created_at.desc())
         .offset((page - 1) * limit)
         .limit(limit)
     )
@@ -586,27 +712,30 @@ async def list_users(
         .where(
             or_(
                 Order.user_id.in_(user_ids),
-                Order.customer_email.in_(emails) if emails else False,
+                and_(
+                    Order.user_id.is_(None),
+                    Order.customer_email.in_(emails),
+                )
+                if emails
+                else False,
             )
         )
         .order_by(Order.created_at.desc())
     )
 
-    order_by_user_id: dict[int, Order] = {}
-    order_by_email: dict[str, Order] = {}
+    orders_by_user: dict[int, list[Order]] = {uid: [] for uid in user_ids}
     for order in orders_result.scalars().all():
-        if order.user_id and order.user_id not in order_by_user_id:
-            order_by_user_id[order.user_id] = order
-        if order.customer_email and order.customer_email not in order_by_email:
-            order_by_email[order.customer_email] = order
+        if order.user_id in orders_by_user:
+            orders_by_user[order.user_id].append(order)
+        elif order.customer_email:
+            for user in users:
+                if user.email and user.email == order.customer_email:
+                    orders_by_user[user.id].append(order)
+                    break
 
     return {
         "users": [
-            _serialize_admin_user(
-                user,
-                order_by_user_id.get(user.id)
-                or order_by_email.get(user.email),
-            )
+            _serialize_admin_user(user, orders_by_user.get(user.id) or [])
             for user in users
         ],
         "total": total,
@@ -651,7 +780,13 @@ def _format_order_address(order: Order | None) -> str:
     return ", ".join(parts)
 
 
-def _serialize_admin_user(user: User, latest_order: Order | None = None) -> dict:
+def _serialize_admin_user(
+    user: User,
+    user_orders: list[Order] | None = None,
+) -> dict:
+    user_orders = user_orders or []
+    latest_order = user_orders[0] if user_orders else None
+
     phone = user.phone or ""
     if not phone and latest_order:
         phone = latest_order.customer_phone or ""
@@ -665,6 +800,14 @@ def _serialize_admin_user(user: User, latest_order: Order | None = None) -> dict
         "phone": phone,
         "address": address,
         "registered_at": user.created_at.isoformat() if user.created_at else "",
+        "orders": [
+            {
+                "order_id": o.order_id,
+                "created_at": o.created_at.isoformat() if o.created_at else "",
+                "status": o.order_status,
+            }
+            for o in user_orders
+        ],
     }
 
 
@@ -680,7 +823,6 @@ async def get_user(db: AsyncSession, user_id: int) -> dict:
             or_(Order.user_id == user.id, Order.customer_email == user.email)
         )
         .order_by(Order.created_at.desc())
-        .limit(1)
     )
-    latest_order = order_result.scalar_one_or_none()
-    return _serialize_admin_user(user, latest_order)
+    user_orders = list(order_result.scalars().all())
+    return _serialize_admin_user(user, user_orders)

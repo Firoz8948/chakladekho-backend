@@ -1,6 +1,8 @@
 from app.common import utcnow
 
-ORDER_STATUSES = ["pending", "confirmed", "processing", "shipped", "delivered", "cancelled"]
+from app.orders.statuses import ADMIN_ORDER_STATUSES
+
+ORDER_STATUSES = ADMIN_ORDER_STATUSES
 PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded"]
 
 FREE_SHIPPING_THRESHOLD = 0

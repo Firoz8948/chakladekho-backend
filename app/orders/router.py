@@ -37,7 +37,7 @@ async def create_order(
         user_id=int(user["id"]),
         payment_method="cod",
         payment_status="pending",
-        order_status="processing",
+        order_status="pending",
         promo_code=payload.promo_code,
         meta_event_id=payload.meta_event_id,
         meta_fbp=payload.meta_fbp,

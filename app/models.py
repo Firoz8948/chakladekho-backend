@@ -288,7 +288,9 @@ class OrderItem(Base):
     order_id: Mapped[int] = mapped_column(
         ForeignKey("orders.id", ondelete="CASCADE"), nullable=False
     )
-    product_id: Mapped[Optional[int]] = mapped_column(ForeignKey("products.id"), nullable=True)
+    product_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("products.id", ondelete="SET NULL"), nullable=True
+    )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     slug: Mapped[Optional[str]] = mapped_column(String(300))
     price: Mapped[float] = mapped_column(Float, nullable=False)
@@ -349,7 +351,9 @@ class CartItem(Base):
     cart_id: Mapped[int] = mapped_column(
         ForeignKey("carts.id", ondelete="CASCADE"), nullable=False
     )
-    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), nullable=False)
+    product_id: Mapped[int] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), nullable=False
+    )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     slug: Mapped[Optional[str]] = mapped_column(String(300))
     price: Mapped[float] = mapped_column(Float, nullable=False)
@@ -388,6 +392,7 @@ class Shipment(Base):
     shiprocket_order_id: Mapped[Optional[str]] = mapped_column(String(100))
     shiprocket_shipment_id: Mapped[Optional[str]] = mapped_column(String(100))
     shipmozo_reference_id: Mapped[Optional[str]] = mapped_column(String(100))
+    shadowfax_awb: Mapped[Optional[str]] = mapped_column(String(100))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

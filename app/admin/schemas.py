@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.common import validate_person_name
 
@@ -44,13 +44,34 @@ class CustomOrderAddress(BaseModel):
     pincode: str = Field(..., min_length=6, max_length=6)
 
 
-class CustomOrderRequest(BaseModel):
+class CustomOrderLineItem(BaseModel):
     product_id: int
     quantity: int = Field(1, ge=1, le=999)
+    variant_info: dict | None = None
+
+
+class CustomOrderRequest(BaseModel):
+    items: list[CustomOrderLineItem] = Field(..., min_length=1)
     shipping_charge: float = Field(..., ge=0)
     payment_type: str = Field(..., description="cod | paid")
     customer: CustomOrderCustomer
     address: CustomOrderAddress
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_single_product(cls, data):
+        """Accept legacy { product_id, quantity } payloads as a one-item order."""
+        if isinstance(data, dict) and not data.get("items") and data.get("product_id") is not None:
+            return {
+                **data,
+                "items": [
+                    {
+                        "product_id": data["product_id"],
+                        "quantity": data.get("quantity", 1),
+                    }
+                ],
+            }
+        return data
 
 
 class TokenData(BaseModel):

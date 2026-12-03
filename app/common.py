@@ -107,7 +107,8 @@ def serialize_product(product, include_relations=True) -> dict:
     return data
 
 
-def serialize_order(order) -> dict:
+def serialize_order(order, *, for_admin: bool = False) -> dict:
+    from app.orders.statuses import customer_status, customer_status_label
     shipment_data = None
     try:
         insp = sa_inspect(order)
@@ -117,7 +118,10 @@ def serialize_order(order) -> dict:
     except Exception:
         shipment_data = None
 
-    return {
+    internal_status = order.order_status or "pending"
+    customer_view = customer_status(internal_status)
+
+    payload = {
         "id": str(order.id),
         "order_id": order.order_id,
         "customer": {
@@ -141,7 +145,10 @@ def serialize_order(order) -> dict:
         "total": order.total,
         "payment_method": order.payment_method,
         "payment_status": order.payment_status,
-        "order_status": order.order_status,
+        "order_status": internal_status if for_admin else customer_view,
+        "customer_order_status": customer_view,
+        "customer_status_label": customer_status_label(internal_status),
+        "admin_order_status": internal_status,
         "is_custom": bool(getattr(order, "is_custom", False)),
         "razorpay_order_id": order.razorpay_order_id,
         "razorpay_payment_id": order.razorpay_payment_id,
@@ -163,6 +170,7 @@ def serialize_order(order) -> dict:
         "updated_at": order.updated_at.isoformat() if order.updated_at else None,
         "shipment": shipment_data,
     }
+    return payload
 
 
 def serialize_payment(payment) -> dict:
@@ -239,6 +247,7 @@ def serialize_shipment(shipment) -> dict:
         "shiprocket_order_id": shipment.shiprocket_order_id,
         "shiprocket_shipment_id": shipment.shiprocket_shipment_id,
         "shipmozo_reference_id": getattr(shipment, "shipmozo_reference_id", None),
+        "shadowfax_awb": getattr(shipment, "shadowfax_awb", None),
         "created_at": shipment.created_at.isoformat() if shipment.created_at else None,
         "updated_at": shipment.updated_at.isoformat() if shipment.updated_at else None,
     }

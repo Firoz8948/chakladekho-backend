@@ -278,6 +278,12 @@ async def connect_db():
         )
         await conn.execute(
             text(
+                "ALTER TABLE shipments "
+                "ADD COLUMN IF NOT EXISTS shadowfax_awb VARCHAR(100)"
+            )
+        )
+        await conn.execute(
+            text(
                 "ALTER TABLE products ADD COLUMN IF NOT EXISTS seo_title VARCHAR(200)"
             )
         )

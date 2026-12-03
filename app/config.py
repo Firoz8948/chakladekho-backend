@@ -79,6 +79,19 @@ class Settings(BaseSettings):
     SHIPMOZO_DEFAULT_BREADTH: float = 10
     SHIPMOZO_DEFAULT_HEIGHT: float = 10
 
+    # Shadowfax (warehouse forward + webhook status updates)
+    SHADOWFAX_BASE_URL: str = "https://dale.shadowfax.in/api"
+    SHADOWFAX_API_TOKEN: str = ""
+    SHADOWFAX_WEBHOOK_TOKEN: str = ""
+    SHADOWFAX_WAREHOUSE_NAME: str = "ChaklaDekho"
+    SHADOWFAX_WAREHOUSE_PHONE: str = ""
+    SHADOWFAX_WAREHOUSE_ADDRESS_LINE1: str = ""
+    SHADOWFAX_WAREHOUSE_CITY: str = ""
+    SHADOWFAX_WAREHOUSE_STATE: str = "Maharashtra"
+    SHADOWFAX_WAREHOUSE_PINCODE: str = ""
+    # Regular | Large | Surface — must match warehouse_pickup tier at pickup pincode (see Dale serviceability API)
+    SHADOWFAX_ORDER_SERVICE: str = "Regular"
+
     # Media storage: "auto" uses BunnyCDN when configured, otherwise local disk
     STORAGE_BACKEND: str = "auto"
     # Local upload directory; relative paths resolve against the backend root

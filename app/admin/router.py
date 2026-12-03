@@ -168,10 +168,11 @@ async def list_orders(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     status: str | None = None,
+    search: str | None = Query(None, max_length=120),
     _=Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service.get_all_orders(db, page, limit, status)
+    return await service.get_all_orders(db, page, limit, status, search)
 
 
 @router.post("/orders/custom")
@@ -226,10 +227,15 @@ async def refund_payment(
 async def admin_list_users(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
+    order_filter: str = Query(
+        "all",
+        pattern="^(all|ordered|not_ordered)$",
+        description="all | ordered | not_ordered",
+    ),
     _=Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service.list_users(db, page, limit)
+    return await service.list_users(db, page, limit, order_filter)
 
 
 @router.get("/users/{user_id}")
@@ -269,6 +275,17 @@ async def admin_push_order_shipmozo(
     from app.shipping import shipmozo
 
     return await shipmozo.push_order_to_shipmozo(order_id)
+
+
+@router.post("/orders/{order_id}/shadowfax")
+async def admin_push_order_shadowfax(
+    order_id: str, _=Depends(get_current_admin)
+):
+    """Create warehouse forward order in Shadowfax."""
+    from app.shipping import shadowfax
+
+    shipment = await shadowfax.push_order_to_shadowfax(order_id)
+    return {"message": "Order sent to Shadowfax", "shipment": shipment}
 
 
 @router.get("/orders/{order_id}/shipment")
